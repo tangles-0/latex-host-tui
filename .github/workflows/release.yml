@@ -1,0 +1,84 @@
+name: Release
+
+on:
+  push:
+    branches:
+      - "release/**"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref_name }}
+  cancel-in-progress: true
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Test
+        run: go test ./...
+
+      - name: Build archives
+        env:
+          VERSION: ${{ github.ref_name }}
+          COMMIT_SHA: ${{ github.sha }}
+          SKIP_HOST: "1"
+        run: ./scripts/build-all.sh
+
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          name="${TAG#release/}"
+          if [[ -z "$name" || "$name" == "$TAG" ]]; then
+            echo "Branch must be release/<name>" >&2
+            exit 1
+          fi
+
+          notes="$(mktemp)"
+          {
+            echo "Release \`$name\` from \`${TAG}\` (\`${GITHUB_SHA:0:7}\`)."
+            echo
+            last="$(gh release list --exclude-drafts --limit 1 --json tagName --jq '.[0].tagName // empty' || true)"
+            if [[ -n "$last" ]] && git rev-parse --verify "$last^{commit}" >/dev/null 2>&1; then
+              echo "Changes since \`$last\`:"
+              echo
+              git log --reverse --pretty=format:'- %s (%h)' "${last}..HEAD"
+            else
+              echo "Changes:"
+              echo
+              git log --reverse --pretty=format:'- %s (%h)'
+            fi
+            echo
+          } >"$notes"
+
+          shopt -s nullglob
+          assets=(dist/*.tar.gz dist/*.zip)
+          if [[ ${#assets[@]} -eq 0 ]]; then
+            echo "No archives found in dist/" >&2
+            exit 1
+          fi
+
+          if gh release view "$name" >/dev/null 2>&1; then
+            gh release edit "$name" --title "$name" --notes-file "$notes"
+            gh release upload "$name" "${assets[@]}" --clobber
+          else
+            gh release create "$name" \
+              --title "$name" \
+              --notes-file "$notes" \
+              --target "$GITHUB_SHA" \
+              "${assets[@]}"
+          fi

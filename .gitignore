@@ -1,0 +1,8 @@
+dist/
+/latex-host-tui
+/latex-host-tui-*
+*.exe
+*.test
+.DS_Store
+.env
+.env.*
